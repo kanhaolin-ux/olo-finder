@@ -38,13 +38,14 @@ jobs:
           python olo_finder.py $EXTRA \
             --out public/olo_restaurants.csv \
             --json public/data.json \
+            --known known_hosts.txt \
             --workers 8 --delay 0.5
 
       - name: Save results
         run: |
           git config user.name "olo-finder-bot"
           git config user.email "actions@users.noreply.github.com"
-          git add public/olo_restaurants.csv public/data.json
+          git add public/olo_restaurants.csv public/data.json known_hosts.txt
           git diff --cached --quiet && exit 0
           git commit -m "Update Olo restaurant list"
           git pull --rebase origin main

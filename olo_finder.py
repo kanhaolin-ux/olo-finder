@@ -86,7 +86,7 @@ def from_crtsh(suffix):
     return hosts
 
 
-def from_commoncrawl(suffix, max_indexes=2, limit=50000):
+def from_commoncrawl(suffix, max_indexes=3, limit=50000):
     """Hostnames and /menu/ slugs from the latest Common Crawl indexes."""
     hosts, urls = set(), set()
     try:
@@ -96,9 +96,20 @@ def from_commoncrawl(suffix, max_indexes=2, limit=50000):
         return hosts, urls
     for coll in idx[:max_indexes]:
         api = coll["cdx-api"]
+        r = None
+        for attempt in range(3):
+            try:
+                r = session.get(api, params={"url": f"*.{suffix}", "output": "json",
+                                             "fl": "url", "limit": limit}, timeout=180)
+                if r.status_code == 200:
+                    break
+                print(f"  commoncrawl {coll['id']} HTTP {r.status_code}, retrying", file=sys.stderr)
+            except Exception as e:
+                print(f"  commoncrawl {coll['id']} attempt {attempt + 1}: {e}", file=sys.stderr)
+            time.sleep(10 * (attempt + 1))
         try:
-            r = session.get(api, params={"url": f"*.{suffix}", "output": "json",
-                                         "fl": "url", "limit": limit}, timeout=180)
+            if r is None or r.status_code != 200:
+                continue
             for line in r.text.splitlines():
                 try:
                     u = json.loads(line)["url"]
@@ -245,6 +256,7 @@ def main():
     ap.add_argument("--delay", type=float, default=0.5, help="seconds between requests per worker")
     ap.add_argument("--max", type=int, default=0, help="cap hosts to verify (0 = all)")
     ap.add_argument("--json", help="also write results as JSON (for the web page)")
+    ap.add_argument("--known", help="file of every hostname found so far; read and updated each run")
     args = ap.parse_args()
 
     found = {}  # host -> source
@@ -264,6 +276,17 @@ def main():
     if args.domains:
         for h, src in from_domain_list(args.domains).items():
             found.setdefault(h, src)
+    if args.known:
+        try:
+            prev = [l.strip() for l in open(args.known) if l.strip() and not l.startswith("#")]
+        except FileNotFoundError:
+            prev = []
+        for h in prev:
+            found.setdefault(h, "earlier run")
+        print(f"[known] {len(prev)} hostnames from earlier runs")
+        with open(args.known, "w") as f:
+            f.write("# Every hostname found so far. Rechecked on each run; safe to edit.\n")
+            f.write("\n".join(sorted(found)) + "\n")
 
     candidates = sorted(h for h in found if is_restaurant_candidate(h))
     print(f"\n{len(found)} hostnames found, {len(candidates)} look like restaurant sites")
