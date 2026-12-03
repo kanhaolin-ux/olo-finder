@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Olo Restaurant Finder</title>
+<style>
+  :root { --bg:#fafaf9; --card:#fff; --ink:#1c1917; --muted:#78716c; --line:#e7e5e4; --accent:#0f766e; --accent-soft:#ccfbf1; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:32px 24px 16px; max-width:1200px; margin:auto; }
+  h1 { margin:0 0 4px; font-size:24px; }
+  .sub { color:var(--muted); }
+  .stats { display:flex; gap:12px; margin:20px 0 0; flex-wrap:wrap; }
+  .stat { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 16px; min-width:150px; }
+  .stat b { display:block; font-size:22px; }
+  .stat span { color:var(--muted); font-size:12px; }
+  main { max-width:1200px; margin:auto; padding:0 24px 40px; }
+  .controls { display:flex; gap:12px; align-items:center; margin:16px 0; flex-wrap:wrap; }
+  input[type=search] { flex:1; min-width:220px; padding:9px 12px; border:1px solid var(--line); border-radius:8px; font:inherit; }
+  label { color:var(--muted); display:flex; gap:6px; align-items:center; cursor:pointer; }
+  .btn { padding:9px 14px; border-radius:8px; background:var(--accent); color:#fff; text-decoration:none; font-weight:600; }
+  .wrap { background:var(--card); border:1px solid var(--line); border-radius:10px; overflow:auto; }
+  table { border-collapse:collapse; width:100%; }
+  th, td { text-align:left; padding:9px 12px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th { position:sticky; top:0; background:#f5f5f4; cursor:pointer; user-select:none; font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.03em; }
+  th:hover { color:var(--ink); }
+  td.num { text-align:right; font-variant-numeric:tabular-nums; }
+  a { color:var(--accent); }
+  .pill { font-size:12px; padding:2px 8px; border-radius:99px; background:var(--accent-soft); color:var(--accent); font-weight:600; }
+  .pill.no { background:#f5f5f4; color:var(--muted); }
+  .empty { padding:40px; text-align:center; color:var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Olo Restaurant Finder</h1>
+  <div class="sub" id="updated">Loading…</div>
+  <div class="stats">
+    <div class="stat"><b id="s-total">–</b><span>Sites found</span></div>
+    <div class="stat"><b id="s-conf">–</b><span>Confirmed on Olo</span></div>
+    <div class="stat"><b id="s-shown">–</b><span>Showing</span></div>
+  </div>
+</header>
+<main>
+  <div class="controls">
+    <input type="search" id="q" placeholder="Search brand, site name or address…">
+    <label><input type="checkbox" id="conf" checked> Confirmed only</label>
+    <a class="btn" href="olo_restaurants.csv" download>Download CSV</a>
+  </div>
+  <div class="wrap">
+    <table>
+      <thead><tr>
+        <th data-k="brand_guess">Brand</th>
+        <th data-k="site_name">Site name</th>
+        <th data-k="host">Ordering site</th>
+        <th data-k="locations">Locations</th>
+        <th data-k="olo_confirmed">Olo</th>
+        <th data-k="source">Found via</th>
+      </tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <div class="empty" id="empty" hidden>No results yet. Run the crawl from GitHub Actions, then refresh.</div>
+  </div>
+</main>
+<script>
+let data = [], sortKey = "locations", sortDir = -1;
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+function render() {
+  const q = $("q").value.toLowerCase(), confOnly = $("conf").checked;
+  let rows = data.filter(r => (!confOnly || r.olo_confirmed) &&
+    (!q || [r.brand_guess, r.site_name, r.host, r.title].join(" ").toLowerCase().includes(q)));
+  rows.sort((a, b) => {
+    const x = a[sortKey], y = b[sortKey];
+    return (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y))) * sortDir;
+  });
+  $("s-shown").textContent = rows.length.toLocaleString();
+  $("rows").innerHTML = rows.slice(0, 2000).map(r => `<tr>
+    <td>${esc(r.brand_guess)}</td>
+    <td>${esc(r.site_name || r.title)}</td>
+    <td><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.host)}</a></td>
+    <td class="num">${r.locations || ""}</td>
+    <td><span class="pill ${r.olo_confirmed ? "" : "no"}">${r.olo_confirmed ? "Yes" : "Unverified"}</span></td>
+    <td>${esc(r.source)}</td></tr>`).join("");
+  $("empty").hidden = data.length > 0;
+}
+
+document.querySelectorAll("th").forEach(th => th.onclick = () => {
+  const k = th.dataset.k;
+  sortDir = sortKey === k ? -sortDir : (k === "locations" ? -1 : 1);
+  sortKey = k; render();
+});
+$("q").oninput = render; $("conf").onchange = render;
+
+fetch("data.json", {cache: "no-store"}).then(r => r.ok ? r.json() : null).then(j => {
+  if (!j) { $("updated").textContent = "No crawl has run yet."; render(); return; }
+  data = j.rows.map(r => ({...r,
+    olo_confirmed: r.olo_confirmed === true || r.olo_confirmed === "True",
+    locations: Math.max(Number(r.menu_locations) || 0, Number(r.cc_menu_locations) || 0)}));
+  $("updated").textContent = "Last updated " + new Date(j.generated_at).toLocaleString();
+  $("s-total").textContent = j.total.toLocaleString();
+  $("s-conf").textContent = j.confirmed.toLocaleString();
+  render();
+}).catch(() => { $("updated").textContent = "Couldn't load results."; render(); });
+</script>
+</body>
+</html>

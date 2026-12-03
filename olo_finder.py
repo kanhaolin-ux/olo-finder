@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""
+olo_finder.py - Discover restaurant ordering sites powered by Olo.
+
+Discovery sources (each optional):
+  1. crt.sh certificate-transparency logs  -> every public hostname ending in .olo.com
+  2. Common Crawl URL index               -> URLs crawled under *.olo.com
+  3. Your own list of restaurant domains  -> checks order./online. subdomains whose
+                                             DNS CNAME points at Olo, plus the page HTML
+                                             (catches white-label sites with no "olo" in the URL)
+
+Every candidate is then verified by fetching the page and looking for Olo fingerprints.
+Results go to a CSV.
+
+Usage:
+  pip install requests dnspython
+  python olo_finder.py                          # crt.sh + Common Crawl
+  python olo_finder.py --domains brands.txt     # also check your own domain list
+  python olo_finder.py --no-verify              # discovery only, no page fetches
+  python olo_finder.py --out olo_sites.csv --workers 8 --delay 0.5
+"""
+import argparse
+import csv
+import json
+import re
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from urllib.parse import urlparse
+
+import requests
+
+try:
+    import dns.resolver  # optional, for CNAME checks
+except ImportError:
+    dns = None
+
+UA = "Mozilla/5.0 (compatible; OloFinder/1.0; research crawler)"
+OLO_SUFFIXES = ["olo.com"]
+
+# Hostnames that belong to Olo itself rather than to a restaurant.
+OLO_CORPORATE = {
+    "olo.com", "www.olo.com", "www2.olo.com", "blog.olo.com", "status.olo.com",
+    "support.olo.com", "developer.olo.com", "investors.olo.com", "careers.olo.com",
+    "api.olo.com", "docs.olo.com", "help.olo.com", "partners.olo.com",
+}
+CORPORATE_PATTERNS = re.compile(
+    r"^(www\d*|api|cdn|static|assets|mail|email|smtp|vpn|sso|auth|login|admin|dev|"
+    r"staging|stage|qa|test|sandbox|uat|internal|status|docs|support|help|blog|"
+    r"jira|wiki|git|ci|grafana|kibana)[\.-]", re.I)
+
+# Page markers that indicate an Olo-powered ordering site. Edit to taste.
+FINGERPRINTS = [
+    r"olo\.com", r"olocdn", r"powered by olo", r"olo-serve", r"olopay",
+    r"\bOlo\b.*ordering", r"/menu/[a-z0-9-]+",
+]
+FP_RE = re.compile("|".join(FINGERPRINTS), re.I)
+TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
+OG_SITE_RE = re.compile(r'<meta[^>]+property=["\']og:site_name["\'][^>]+content=(["\'])(?P<v>.*?)\1', re.I)
+MENU_SLUG_RE = re.compile(r"/menu/([a-z0-9][a-z0-9-]+)", re.I)
+
+session = requests.Session()
+session.headers["User-Agent"] = UA
+
+
+# ---------------------------------------------------------------- discovery
+def from_crtsh(suffix):
+    """All hostnames on certificates issued for *.suffix."""
+    url = f"https://crt.sh/?q=%25.{suffix}&output=json"
+    hosts = set()
+    for attempt in range(3):
+        try:
+            r = session.get(url, timeout=120)
+            r.raise_for_status()
+            for row in r.json():
+                for name in row.get("name_value", "").split("\n"):
+                    name = name.strip().lower().lstrip("*.")
+                    if name.endswith(suffix):
+                        hosts.add(name)
+            break
+        except Exception as e:
+            print(f"  crt.sh attempt {attempt + 1} failed: {e}", file=sys.stderr)
+            time.sleep(5 * (attempt + 1))
+    print(f"[crt.sh] {len(hosts)} hostnames under {suffix}")
+    return hosts
+
+
+def from_commoncrawl(suffix, max_indexes=2, limit=50000):
+    """Hostnames and /menu/ slugs from the latest Common Crawl indexes."""
+    hosts, urls = set(), set()
+    try:
+        idx = session.get("https://index.commoncrawl.org/collinfo.json", timeout=30).json()
+    except Exception as e:
+        print(f"[commoncrawl] could not list indexes: {e}", file=sys.stderr)
+        return hosts, urls
+    for coll in idx[:max_indexes]:
+        api = coll["cdx-api"]
+        try:
+            r = session.get(api, params={"url": f"*.{suffix}", "output": "json",
+                                         "fl": "url", "limit": limit}, timeout=180)
+            for line in r.text.splitlines():
+                try:
+                    u = json.loads(line)["url"]
+                except Exception:
+                    continue
+                h = urlparse(u).hostname
+                if h:
+                    hosts.add(h.lower())
+                    urls.add(u)
+        except Exception as e:
+            print(f"[commoncrawl] {coll['id']} failed: {e}", file=sys.stderr)
+    print(f"[commoncrawl] {len(hosts)} hostnames, {len(urls)} URLs under {suffix}")
+    return hosts, urls
+
+
+def cname_chain(host):
+    if dns is None:
+        return []
+    chain, cur = [], host
+    for _ in range(5):
+        try:
+            ans = dns.resolver.resolve(cur, "CNAME")
+            cur = str(ans[0].target).rstrip(".").lower()
+            chain.append(cur)
+        except Exception:
+            break
+    return chain
+
+
+def from_domain_list(path):
+    """For each brand domain, try common ordering subdomains."""
+    prefixes = ["order", "online", "orders", "ordering", "order-online", "eat", "www"]
+    out = {}
+    domains = [l.strip().lower() for l in open(path) if l.strip() and not l.startswith("#")]
+    for d in domains:
+        d = re.sub(r"^https?://", "", d).split("/")[0]
+        for p in prefixes:
+            host = f"{p}.{d}"
+            chain = cname_chain(host)
+            if any("olo" in c for c in chain):
+                out[host] = "cname:" + " > ".join(chain)
+            else:
+                out.setdefault(host, "domain-list")
+    print(f"[domains] {len(domains)} brands -> {len(out)} hostnames to check")
+    return out
+
+
+# ------------------------------------------------------------- filtering
+def is_restaurant_candidate(host):
+    if host in OLO_CORPORATE:
+        return False
+    label = host.split(".")[0]
+    if CORPORATE_PATTERNS.match(host) or CORPORATE_PATTERNS.match(label + "."):
+        return False
+    return True
+
+
+def brand_from_host(host):
+    """'chuys.olo.com' -> 'chuys'; 'order.chuys.com' -> 'chuys'."""
+    parts = host.split(".")
+    if host.endswith(".olo.com") and len(parts) >= 3:
+        return parts[0] if parts[0] not in ("order", "online") else parts[1]
+    return parts[-2] if len(parts) >= 2 else host
+
+
+# ---------------------------------------------------------------- verify
+def verify(host, delay):
+    time.sleep(delay)
+    row = {"host": host, "url": f"https://{host}/", "status": "", "final_url": "",
+           "olo_confirmed": False, "evidence": "", "site_name": "", "title": "",
+           "menu_locations": 0}
+    try:
+        r = session.get(row["url"], timeout=20, allow_redirects=True)
+        row["status"] = r.status_code
+        row["final_url"] = r.url
+        html = r.text[:400000]
+        hits = sorted({m.group(0).lower() for m in FP_RE.finditer(html)})[:5]
+        redirected_to_olo = "olo.com" in urlparse(r.url).netloc
+        row["olo_confirmed"] = bool(hits) or redirected_to_olo
+        row["evidence"] = "; ".join(hits) or ("redirect to olo" if redirected_to_olo else "")
+        if (m := OG_SITE_RE.search(html)):
+            row["site_name"] = m.group("v").strip()
+        if (m := TITLE_RE.search(html)):
+            row["title"] = re.sub(r"\s+", " ", m.group(1)).strip()[:150]
+        row["menu_locations"] = len(set(MENU_SLUG_RE.findall(html)))
+    except Exception as e:
+        row["status"] = f"error: {type(e).__name__}"
+    return row
+
+
+# ------------------------------------------------------------------ main
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--out", default="olo_restaurants.csv")
+    ap.add_argument("--domains", help="text file of restaurant brand domains, one per line")
+    ap.add_argument("--no-crtsh", action="store_true")
+    ap.add_argument("--no-commoncrawl", action="store_true")
+    ap.add_argument("--no-verify", action="store_true", help="skip fetching pages")
+    ap.add_argument("--workers", type=int, default=6)
+    ap.add_argument("--delay", type=float, default=0.5, help="seconds between requests per worker")
+    ap.add_argument("--max", type=int, default=0, help="cap hosts to verify (0 = all)")
+    args = ap.parse_args()
+
+    found = {}  # host -> source
+    menu_slugs = {}  # host -> set of /menu/ slugs seen in Common Crawl
+    for suffix in OLO_SUFFIXES:
+        if not args.no_crtsh:
+            for h in from_crtsh(suffix):
+                found.setdefault(h, "crt.sh")
+        if not args.no_commoncrawl:
+            hosts, urls = from_commoncrawl(suffix)
+            for h in hosts:
+                found.setdefault(h, "commoncrawl")
+            for u in urls:
+                p = urlparse(u)
+                if (m := MENU_SLUG_RE.search(p.path)):
+                    menu_slugs.setdefault(p.hostname.lower(), set()).add(m.group(1).lower())
+    if args.domains:
+        for h, src in from_domain_list(args.domains).items():
+            found.setdefault(h, src)
+
+    candidates = sorted(h for h in found if is_restaurant_candidate(h))
+    print(f"\n{len(found)} hostnames found, {len(candidates)} look like restaurant sites")
+    if args.max:
+        candidates = candidates[:args.max]
+
+    rows = []
+    if args.no_verify:
+        rows = [{"host": h, "url": f"https://{h}/"} for h in candidates]
+    else:
+        with ThreadPoolExecutor(max_workers=args.workers) as ex:
+            futs = {ex.submit(verify, h, args.delay): h for h in candidates}
+            for i, f in enumerate(as_completed(futs), 1):
+                rows.append(f.result())
+                if i % 50 == 0:
+                    print(f"  verified {i}/{len(candidates)}")
+
+    for r in rows:
+        h = r["host"]
+        r["source"] = found[h]
+        r["brand_guess"] = brand_from_host(h)
+        r["cc_menu_locations"] = len(menu_slugs.get(h, ()))
+        r["sample_location_slugs"] = ", ".join(sorted(menu_slugs.get(h, ()))[:5])
+
+    rows.sort(key=lambda r: (not r.get("olo_confirmed", True), r["host"]))
+    fields = ["brand_guess", "site_name", "host", "url", "final_url", "source", "status",
+              "olo_confirmed", "evidence", "title", "menu_locations",
+              "cc_menu_locations", "sample_location_slugs"]
+    with open(args.out, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(rows)
+    confirmed = sum(1 for r in rows if r.get("olo_confirmed"))
+    print(f"\nWrote {len(rows)} rows to {args.out} ({confirmed} confirmed Olo)")
+
+
+if __name__ == "__main__":
+    main()

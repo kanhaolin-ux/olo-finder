@@ -1,0 +1,4 @@
+# Optional: restaurant brand websites to check, one per line.
+# The crawler tries order., online., etc. for each and flags the ones running on Olo.
+# Lines starting with # are ignored. Example:
+# chuys.com
