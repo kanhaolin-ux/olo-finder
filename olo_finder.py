@@ -25,6 +25,7 @@ import json
 import re
 import sys
 import time
+import html as html_lib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import urlparse
 
@@ -52,7 +53,7 @@ CORPORATE_PATTERNS = re.compile(
 # Page markers that indicate an Olo-powered ordering site. Edit to taste.
 FINGERPRINTS = [
     r"olo\.com", r"olocdn", r"powered by olo", r"olo-serve", r"olopay",
-    r"\bOlo\b.*ordering", r"/menu/[a-z0-9-]+",
+    r"\bOlo\b.{0,40}ordering", r"/menu/[a-z0-9-]+",
 ]
 FP_RE = re.compile("|".join(FINGERPRINTS), re.I)
 TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
@@ -146,9 +147,27 @@ def from_domain_list(path):
 
 
 # ------------------------------------------------------------- filtering
+INTERNAL_LABEL_RE = re.compile(
+    r"(^|-)(api|apis|eks|live|dispatch|dispatchmock|checkout|app|apps|vpn|openvpn|sslvpn|sftp|"
+    r"sms|webhook|webhooks|callback|tableau|looker|cms|trust|webinars|partners|success|serve|"
+    r"whitelabel|delivery|core|ops|conductor|shortlink|examples|rails|rms|print|fallback|"
+    r"parked|legacy|pos|invoice|config|configapi|mcp|groove|ai|assist|voice|teamtest|"
+    r"switchboard|kitchen|menuintegration|faxcallback|ivrcallback|smscallback|expo|olo|olopay|"
+    r"gomobo)(-|$)", re.I)
+SHORT_INTERNAL = {"m", "my", "sl", "new"}
+
+
 def is_restaurant_candidate(host):
     if host in OLO_CORPORATE:
         return False
+    if host.endswith(".olo.com"):
+        labels = host[:-len(".olo.com")].split(".")
+        if len(labels) > 1:            # x.api.olo.com, x.apps.olo.com ... are infrastructure
+            return False
+        label = labels[0]
+        if label in SHORT_INTERNAL or INTERNAL_LABEL_RE.search(label):
+            return False
+        return True
     label = host.split(".")[0]
     if CORPORATE_PATTERNS.match(host) or CORPORATE_PATTERNS.match(label + "."):
         return False
@@ -168,13 +187,13 @@ def verify(host, delay):
     time.sleep(delay)
     row = {"host": host, "url": f"https://{host}/", "status": "", "final_url": "",
            "olo_confirmed": False, "evidence": "", "site_name": "", "title": "",
-           "menu_locations": 0}
+           "menu_locations": 0, "category": "Unreachable", "brand_site": ""}
     try:
         r = session.get(row["url"], timeout=20, allow_redirects=True)
         row["status"] = r.status_code
         row["final_url"] = r.url
         html = r.text[:400000]
-        hits = sorted({m.group(0).lower() for m in FP_RE.finditer(html)})[:5]
+        hits = sorted({m.group(0).lower()[:60] for m in FP_RE.finditer(html)})[:5]
         redirected_to_olo = "olo.com" in urlparse(r.url).netloc
         row["olo_confirmed"] = bool(hits) or redirected_to_olo
         row["evidence"] = "; ".join(hits) or ("redirect to olo" if redirected_to_olo else "")
@@ -183,9 +202,35 @@ def verify(host, delay):
         if (m := TITLE_RE.search(html)):
             row["title"] = re.sub(r"\s+", " ", m.group(1)).strip()[:150]
         row["menu_locations"] = len(set(MENU_SLUG_RE.findall(html)))
+        row["site_name"] = html_lib.unescape(row["site_name"])
+        row["title"] = html_lib.unescape(row["title"])
+        row["category"] = classify(host, r.status_code, r.url, row["title"], html, row["olo_confirmed"])
+        final_host = (urlparse(r.url).hostname or "").lower()
+        if final_host and not final_host.endswith("olo.com") and final_host != host:
+            row["brand_site"] = final_host
     except Exception as e:
         row["status"] = f"error: {type(e).__name__}"
     return row
+
+
+PLACEHOLDER = "nothing to see here"
+BOT_WALL = ("just a moment", "attention required", "access denied")
+
+
+def classify(host, status, final_url, title, html, olo_hit):
+    t = (title or "").lower()
+    final_host = (urlparse(final_url).hostname or "").lower()
+    if status in (403, 429, 503) or any(b in t for b in BOT_WALL):
+        return "Active (blocks automated checks)"
+    if status >= 400:
+        return "Unreachable"
+    if PLACEHOLDER in t or PLACEHOLDER in html[:5000].lower():
+        return "Inactive (Olo placeholder)"
+    if final_host and not final_host.endswith("olo.com") and final_host != host:
+        return "Redirects to brand site"
+    if host.endswith(".olo.com"):
+        return "Active ordering site" if t else "Unclear"
+    return "Active ordering site" if olo_hit else "Not Olo"
 
 
 # ------------------------------------------------------------------ main
@@ -243,22 +288,26 @@ def main():
         r["cc_menu_locations"] = len(menu_slugs.get(h, ()))
         r["sample_location_slugs"] = ", ".join(sorted(menu_slugs.get(h, ()))[:5])
 
-    rows.sort(key=lambda r: (not r.get("olo_confirmed", True), r["host"]))
-    fields = ["brand_guess", "site_name", "host", "url", "final_url", "source", "status",
+    order = ["Active ordering site", "Redirects to brand site", "Active (blocks automated checks)",
+             "Inactive (Olo placeholder)", "Unclear", "Unreachable", "Not Olo"]
+    rows = [r for r in rows if r.get("category") != "Not Olo"]
+    rows.sort(key=lambda r: (order.index(r.get("category", "Unclear")) if r.get("category") in order else 9, r["host"]))
+    fields = ["brand_guess", "site_name", "category", "host", "url", "brand_site", "final_url", "source", "status",
               "olo_confirmed", "evidence", "title", "menu_locations",
               "cc_menu_locations", "sample_location_slugs"]
     with open(args.out, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
         w.writeheader()
         w.writerows(rows)
-    confirmed = sum(1 for r in rows if r.get("olo_confirmed"))
+    ACTIVE = {"Active ordering site", "Redirects to brand site", "Active (blocks automated checks)"}
+    confirmed = sum(1 for r in rows if r.get("category") in ACTIVE)
     if args.json:
         from datetime import datetime, timezone
         with open(args.json, "w", encoding="utf-8") as f:
             json.dump({"generated_at": datetime.now(timezone.utc).isoformat(timespec="minutes"),
-                       "total": len(rows), "confirmed": confirmed,
+                       "total": len(rows), "confirmed": confirmed, "active": confirmed,
                        "rows": [{k: r.get(k, "") for k in fields} for r in rows]}, f)
-    print(f"\nWrote {len(rows)} rows to {args.out} ({confirmed} confirmed Olo)")
+    print(f"\nWrote {len(rows)} rows to {args.out} ({confirmed} active Olo brands)")
 
 
 if __name__ == "__main__":

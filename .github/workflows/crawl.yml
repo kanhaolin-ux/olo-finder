@@ -4,12 +4,21 @@ on:
   schedule:
     - cron: "17 10 * * 1"   # every Monday ~2am Los Angeles time
   workflow_dispatch:         # adds a "Run workflow" button on GitHub
+  push:                      # republish the page when files change (no crawl)
+    branches: [main]
 
 permissions:
   contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: olo-finder
+  cancel-in-progress: false
 
 jobs:
   crawl:
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
@@ -36,5 +45,28 @@ jobs:
           git config user.name "olo-finder-bot"
           git config user.email "actions@users.noreply.github.com"
           git add public/olo_restaurants.csv public/data.json
-          git diff --cached --quiet || git commit -m "Update Olo restaurant list"
-          git push
+          git diff --cached --quiet && exit 0
+          git commit -m "Update Olo restaurant list"
+          git pull --rebase origin main
+          git push origin HEAD:main
+
+  deploy:
+    needs: crawl
+    if: always() && (needs.crawl.result == 'success' || needs.crawl.result == 'skipped')
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+
+      - id: deployment
+        uses: actions/deploy-pages@v4

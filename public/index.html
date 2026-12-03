@@ -17,6 +17,7 @@
   .stat span { color:var(--muted); font-size:12px; }
   main { max-width:1200px; margin:auto; padding:0 24px 40px; }
   .controls { display:flex; gap:12px; align-items:center; margin:16px 0; flex-wrap:wrap; }
+  select { padding:9px 10px; border:1px solid var(--line); border-radius:8px; font:inherit; background:#fff; }
   input[type=search] { flex:1; min-width:220px; padding:9px 12px; border:1px solid var(--line); border-radius:8px; font:inherit; }
   label { color:var(--muted); display:flex; gap:6px; align-items:center; cursor:pointer; }
   .btn { padding:9px 14px; border-radius:8px; background:var(--accent); color:#fff; text-decoration:none; font-weight:600; }
@@ -29,6 +30,8 @@
   a { color:var(--accent); }
   .pill { font-size:12px; padding:2px 8px; border-radius:99px; background:var(--accent-soft); color:var(--accent); font-weight:600; }
   .pill.no { background:#f5f5f4; color:var(--muted); }
+  .pill.redir { background:#e0e7ff; color:#3730a3; }
+  .pill.wall { background:#fef3c7; color:#92400e; }
   .empty { padding:40px; text-align:center; color:var(--muted); }
 </style>
 </head>
@@ -37,71 +40,85 @@
   <h1>Olo Restaurant Finder</h1>
   <div class="sub" id="updated">Loading…</div>
   <div class="stats">
-    <div class="stat"><b id="s-total">–</b><span>Sites found</span></div>
-    <div class="stat"><b id="s-conf">–</b><span>Confirmed on Olo</span></div>
+    <div class="stat"><b id="s-total">–</b><span>Brands found</span></div>
+    <div class="stat"><b id="s-conf">–</b><span>Active Olo brands</span></div>
     <div class="stat"><b id="s-shown">–</b><span>Showing</span></div>
   </div>
 </header>
 <main>
   <div class="controls">
     <input type="search" id="q" placeholder="Search brand, site name or address…">
-    <label><input type="checkbox" id="conf" checked> Confirmed only</label>
+    <select id="cat">
+      <option value="active">Active brands only</option>
+      <option value="">All statuses</option>
+      <option>Active ordering site</option>
+      <option>Redirects to brand site</option>
+      <option>Active (blocks automated checks)</option>
+      <option>Inactive (Olo placeholder)</option>
+      <option>Unreachable</option>
+    </select>
     <a class="btn" href="olo_restaurants.csv" download>Download CSV</a>
   </div>
   <div class="wrap">
     <table>
       <thead><tr>
-        <th data-k="brand_guess">Brand</th>
-        <th data-k="site_name">Site name</th>
-        <th data-k="host">Ordering site</th>
-        <th data-k="locations">Locations</th>
-        <th data-k="olo_confirmed">Olo</th>
+        <th data-k="name">Brand</th>
+        <th data-k="category">Status</th>
+        <th data-k="host">Olo address</th>
+        <th data-k="brand_site">Brand's own ordering site</th>
         <th data-k="source">Found via</th>
       </tr></thead>
       <tbody id="rows"></tbody>
     </table>
-    <div class="empty" id="empty" hidden>No results yet. Run the crawl from GitHub Actions, then refresh.</div>
+    <div class="empty" id="empty" hidden>No results yet. The next crawl will fill this in.</div>
   </div>
 </main>
 <script>
-let data = [], sortKey = "locations", sortDir = -1;
+let data = [], sortKey = "rank", sortDir = 1;
+const ORDER = ["Active ordering site", "Redirects to brand site", "Active (blocks automated checks)", "Inactive (Olo placeholder)", "Unclear", "Unreachable"];
+const ACTIVE = new Set(ORDER.slice(0, 3));
+const PILL = {"Active ordering site": "", "Redirects to brand site": "redir", "Active (blocks automated checks)": "wall"};
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 
 function render() {
-  const q = $("q").value.toLowerCase(), confOnly = $("conf").checked;
-  let rows = data.filter(r => (!confOnly || r.olo_confirmed) &&
-    (!q || [r.brand_guess, r.site_name, r.host, r.title].join(" ").toLowerCase().includes(q)));
+  const q = $("q").value.toLowerCase(), cat = $("cat").value;
+  let rows = data.filter(r => (cat === "" || (cat === "active" ? ACTIVE.has(r.category) : r.category === cat)) &&
+    (!q || [r.name, r.brand_guess, r.site_name, r.host, r.title, r.brand_site].join(" ").toLowerCase().includes(q)));
   rows.sort((a, b) => {
+    if (sortKey === "category") { const d = a.rank - b.rank; return d * sortDir; }
     const x = a[sortKey], y = b[sortKey];
     return (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y))) * sortDir;
   });
   $("s-shown").textContent = rows.length.toLocaleString();
   $("rows").innerHTML = rows.slice(0, 2000).map(r => `<tr>
-    <td>${esc(r.brand_guess)}</td>
-    <td>${esc(r.site_name || r.title)}</td>
+    <td><b>${esc(r.name)}</b></td>
+    <td><span class="pill ${PILL[r.category] ?? "no"}">${esc(r.category || "Unclear")}</span></td>
     <td><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.host)}</a></td>
-    <td class="num">${r.locations || ""}</td>
-    <td><span class="pill ${r.olo_confirmed ? "" : "no"}">${r.olo_confirmed ? "Yes" : "Unverified"}</span></td>
+    <td>${r.brand_site ? `<a href="https://${esc(r.brand_site)}/" target="_blank" rel="noopener">${esc(r.brand_site)}</a>` : ""}</td>
     <td>${esc(r.source)}</td></tr>`).join("");
   $("empty").hidden = data.length > 0;
 }
 
 document.querySelectorAll("th").forEach(th => th.onclick = () => {
   const k = th.dataset.k;
-  sortDir = sortKey === k ? -sortDir : (k === "locations" ? -1 : 1);
+  sortDir = sortKey === k ? -sortDir : 1;
   sortKey = k; render();
 });
-$("q").oninput = render; $("conf").onchange = render;
+$("q").oninput = render; $("cat").onchange = render;
 
 fetch("data.json", {cache: "no-store"}).then(r => r.ok ? r.json() : null).then(j => {
   if (!j) { $("updated").textContent = "No crawl has run yet."; render(); return; }
   data = j.rows.map(r => ({...r,
     olo_confirmed: r.olo_confirmed === true || r.olo_confirmed === "True",
-    locations: Math.max(Number(r.menu_locations) || 0, Number(r.cc_menu_locations) || 0)}));
+    name: (r.site_name || (/^(nothing to see|just a moment|attention required)/i.test(r.title || "") ? "" : r.title) || r.brand_guess || "").trim(),
+    category: r.category || "Unclear", brand_site: r.brand_site || "",
+    rank: (ORDER.indexOf(r.category) + 1 || 9) * 1e6}));
+  data.sort((a, b) => a.rank - b.rank || a.host.localeCompare(b.host));
+  data.forEach((r, i) => r.rank += i);
   $("updated").textContent = "Last updated " + new Date(j.generated_at).toLocaleString();
   $("s-total").textContent = j.total.toLocaleString();
-  $("s-conf").textContent = j.confirmed.toLocaleString();
+  $("s-conf").textContent = data.filter(r => ACTIVE.has(r.category)).length.toLocaleString();
   render();
 }).catch(() => { $("updated").textContent = "Couldn't load results."; render(); });
 </script>
