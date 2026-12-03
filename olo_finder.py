@@ -199,6 +199,7 @@ def main():
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--delay", type=float, default=0.5, help="seconds between requests per worker")
     ap.add_argument("--max", type=int, default=0, help="cap hosts to verify (0 = all)")
+    ap.add_argument("--json", help="also write results as JSON (for the web page)")
     args = ap.parse_args()
 
     found = {}  # host -> source
@@ -251,6 +252,12 @@ def main():
         w.writeheader()
         w.writerows(rows)
     confirmed = sum(1 for r in rows if r.get("olo_confirmed"))
+    if args.json:
+        from datetime import datetime, timezone
+        with open(args.json, "w", encoding="utf-8") as f:
+            json.dump({"generated_at": datetime.now(timezone.utc).isoformat(timespec="minutes"),
+                       "total": len(rows), "confirmed": confirmed,
+                       "rows": [{k: r.get(k, "") for k in fields} for r in rows]}, f)
     print(f"\nWrote {len(rows)} rows to {args.out} ({confirmed} confirmed Olo)")
 
 

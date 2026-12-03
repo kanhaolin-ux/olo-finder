@@ -1,0 +1,40 @@
+name: Crawl Olo restaurants
+
+on:
+  schedule:
+    - cron: "17 10 * * 1"   # every Monday ~2am Los Angeles time
+  workflow_dispatch:         # adds a "Run workflow" button on GitHub
+
+permissions:
+  contents: write
+
+jobs:
+  crawl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run crawler
+        run: |
+          EXTRA=""
+          if grep -qv '^\s*\(#\|$\)' brands.txt 2>/dev/null; then EXTRA="--domains brands.txt"; fi
+          python olo_finder.py $EXTRA \
+            --out public/olo_restaurants.csv \
+            --json public/data.json \
+            --workers 8 --delay 0.5
+
+      - name: Save results
+        run: |
+          git config user.name "olo-finder-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add public/olo_restaurants.csv public/data.json
+          git diff --cached --quiet || git commit -m "Update Olo restaurant list"
+          git push
