@@ -3,7 +3,15 @@ from remotezip import RemoteZip
 s = requests.Session(); s.headers["User-Agent"] = "olo-finder (github.com/kanhaolin-ux/olo-finder)"
 info = s.get("https://data.alltheplaces.xyz/runs/latest.json", timeout=60).json()
 t = time.time()
-rz = RemoteZip(info["output_url"], headers={"User-Agent": s.headers["User-Agent"]})
+try:
+    rz = RemoteZip(info["output_url"], headers={"User-Agent": s.headers["User-Agent"]}, support_suffix_range=False)
+    print("MODE range reads")
+except Exception as e:
+    print("MODE full download because", type(e).__name__, e)
+    import zipfile
+    with s.get(info["output_url"], stream=True, timeout=1800) as r, open("atp.zip", "wb") as f:
+        for c in r.iter_content(8 << 20): f.write(c)
+    rz = zipfile.ZipFile("atp.zip")
 names = [n for n in rz.namelist() if n.endswith(".geojson")]
 print("FILES", len(names), names[:5], "listed in", int(time.time() - t), "s")
 norm = lambda x: re.sub(r"[^a-z0-9]", "", (x or "").lower())
