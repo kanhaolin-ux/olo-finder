@@ -281,6 +281,14 @@ norm = lambda x: re.sub(r"[^a-z0-9]", "", (x or "").lower())
 NAME_NOISE = re.compile(r"(?i)\b(catering|online ordering|ordering|order online|restaurants?|usa|us)\b|\(.*?\)")
 
 
+FOOD_AMENITY = {"restaurant", "fast_food", "cafe", "ice_cream", "bar", "pub", "food_court", "biergarten"}
+FOOD_SHOP = {"bakery", "pastry", "confectionery", "coffee", "tea", "deli", "ice_cream", "beverages", "chocolate"}
+
+
+def is_food_place(p):
+    return p.get("amenity") in FOOD_AMENITY or p.get("shop") in FOOD_SHOP or bool(p.get("cuisine"))
+
+
 def _keys_for(row):
     keys = set()
     for raw in (row.get("brand_guess"), row.get("site_name")):
@@ -324,14 +332,23 @@ def add_locations(rows):
         keys = _keys_for(r)
         if any("canada" in k for k in keys):
             continue  # Canadian brand sites: US counts would be wrong
-        hit = next((k for k in keys if k in spiders), None)
-        if not hit:  # prefix match, e.g. anotherbrokenegg ~ anotherbrokeneggcafe
-            hit = next((sk for k in keys if len(k) >= 6 for sk in spiders
-                        if len(sk) >= 6 and (sk.startswith(k) or k.startswith(sk))), None)
+        exact = next((k for k in keys if k in spiders), None)
+        loose = [] if exact else [sk for k in keys if len(k) >= 6 for sk in spiders
+                                  if len(sk) >= 6 and (sk.startswith(k) or k.startswith(sk))]
+        hit, states, brand = None, {}, ""
+        for cand in ([exact] if exact else sorted(set(loose), key=len)):
+            feats = [f for fname in spiders[cand] for f in read(fname)]
+            food = [f for f in feats if is_food_place(f.get("properties") or {})]
+            if not feats or len(food) < 0.5 * len(feats):
+                continue  # not a restaurant dataset (e.g. a city's tree inventory)
+            b = norm(next(((f.get("properties") or {}).get("brand") for f in food
+                           if (f.get("properties") or {}).get("brand")), ""))
+            if not exact and b and not any(b.startswith(k) or k.startswith(b) for k in keys):
+                continue  # loose name match, but the brand inside the data disagrees
+            hit = cand
+            break
         if not hit:
             continue
-        states = {}
-        brand = ""
         for fname in spiders[hit]:
             for f in read(fname):
                 p = f.get("properties") or {}

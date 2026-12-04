@@ -128,7 +128,7 @@ fetch("data.json", {cache: "no-store"}).then(r => r.ok ? r.json() : null).then(j
   if (!j) { $("updated").textContent = "No crawl has run yet."; render(); return; }
   data = j.rows.map(r => ({...r,
     olo_confirmed: r.olo_confirmed === true || r.olo_confirmed === "True",
-    name: (r.site_name || (/^(nothing to see|just a moment|attention required)/i.test(r.title || "") ? "" : r.title) || r.brand_guess || "").trim(),
+    name: (r.site_name || r.location_brand || (/^(nothing to see|just a moment|attention required|parked)/i.test(r.title || "") ? "" : r.title) || r.brand_guess || "").trim(),
     category: r.category || "Unclear", brand_site: r.brand_site || "",
     locs: Number(r.locations) || 0,
     topstates: Object.entries(r.state_counts || {}).slice(0, 3).map(([k, v]) => `${k} ${v}`).join(", ") +
