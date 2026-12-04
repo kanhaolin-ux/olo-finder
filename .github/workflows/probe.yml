@@ -5,4 +5,4 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: pip install requests duckdb && python probe/atp.py
+      - run: pip install requests remotezip && python probe/atp.py
