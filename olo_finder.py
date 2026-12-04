@@ -24,6 +24,7 @@ import csv
 import json
 import re
 import sys
+import os
 import time
 import urllib.robotparser
 from datetime import date, datetime, timezone
@@ -302,13 +303,33 @@ def _keys_for(row):
 def add_locations(rows):
     """Location counts and states from All The Places (open data, CC0)."""
     try:
-        from remotezip import RemoteZip
         info = session.get("https://data.alltheplaces.xyz/runs/latest.json", timeout=60).json()
-        rz = RemoteZip(info["output_url"], headers={"User-Agent": UA}, support_suffix_range=False)
-        files = [n for n in rz.namelist() if n.endswith(".geojson")]
     except Exception as e:
         print(f"[locations] All The Places unavailable: {e}", file=sys.stderr)
         return None
+    rz = None
+    from remotezip import RemoteZip
+    for attempt in range(3):  # partial downloads first: only the files we need
+        try:
+            rz = RemoteZip(info["output_url"], headers={"User-Agent": UA}, support_suffix_range=False)
+            break
+        except Exception as e:
+            print(f"  partial download attempt {attempt + 1} failed: {e}", file=sys.stderr)
+            time.sleep(20 * (attempt + 1))
+    if rz is None:  # fall back to downloading the whole archive (~3-4 GB)
+        import tempfile, zipfile
+        try:
+            path = os.path.join(tempfile.gettempdir(), "alltheplaces.zip")
+            print("  downloading the full All The Places archive...", file=sys.stderr)
+            with session.get(info["output_url"], stream=True, timeout=1800) as r, open(path, "wb") as f:
+                r.raise_for_status()
+                for chunk in r.iter_content(8 << 20):
+                    f.write(chunk)
+            rz = zipfile.ZipFile(path)
+        except Exception as e:
+            print(f"[locations] All The Places unavailable: {e}", file=sys.stderr)
+            return None
+    files = [n for n in rz.namelist() if n.endswith(".geojson")]
     spiders = {}
     for n in files:
         base = n.rsplit("/", 1)[-1][:-len(".geojson")]
