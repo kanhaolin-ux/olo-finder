@@ -32,6 +32,8 @@
   .pill.no { background:#f5f5f4; color:var(--muted); }
   .pill.redir { background:#e0e7ff; color:#3730a3; }
   .pill.wall { background:#fef3c7; color:#92400e; }
+  .muted { color:var(--muted); }
+  .note { color:var(--muted); font-size:12px; margin:10px 2px 0; }
   .empty { padding:40px; text-align:center; color:var(--muted); }
 </style>
 </head>
@@ -42,6 +44,7 @@
   <div class="stats">
     <div class="stat"><b id="s-total">–</b><span>Brands found</span></div>
     <div class="stat"><b id="s-conf">–</b><span>Active Olo brands</span></div>
+    <div class="stat"><b id="s-locs">–</b><span>Locations (shown brands)</span></div>
     <div class="stat"><b id="s-shown">–</b><span>Showing</span></div>
   </div>
 </header>
@@ -57,21 +60,32 @@
       <option>Inactive (Olo placeholder)</option>
       <option>Unreachable</option>
     </select>
+    <select id="state"><option value="">All states</option></select>
+    <select id="minloc">
+      <option value="0">Any size</option>
+      <option value="1">Has location data</option>
+      <option value="10">10+ locations</option>
+      <option value="50">50+ locations</option>
+      <option value="100">100+ locations</option>
+      <option value="500">500+ locations</option>
+    </select>
     <a class="btn" href="olo_restaurants.csv" download>Download CSV</a>
   </div>
   <div class="wrap">
     <table>
       <thead><tr>
         <th data-k="name">Brand</th>
+        <th data-k="locs">Locations</th>
+        <th data-k="topstates">States</th>
         <th data-k="category">Status</th>
         <th data-k="host">Olo address</th>
-        <th data-k="brand_site">Brand's own ordering site</th>
-        <th data-k="source">Found via</th>
+        <th data-k="brand_site">Brand's own site</th>
       </tr></thead>
       <tbody id="rows"></tbody>
     </table>
     <div class="empty" id="empty" hidden>No results yet. The next crawl will fill this in.</div>
   </div>
+  <p class="note" id="note">Location counts and states come from <a href="https://www.alltheplaces.xyz/" target="_blank" rel="noopener">All The Places</a> (open data) and cover the brand's US locations, not only those ordering through Olo. Brands it doesn't list show "—". Olo's sites ask automated tools not to visit, so statuses for them are from the last time they were checked.</p>
 </main>
 <script>
 let data = [], sortKey = "rank", sortDir = 1;
@@ -82,8 +96,9 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 
 function render() {
-  const q = $("q").value.toLowerCase(), cat = $("cat").value;
+  const q = $("q").value.toLowerCase(), cat = $("cat").value, st = $("state").value, minloc = +$("minloc").value;
   let rows = data.filter(r => (cat === "" || (cat === "active" ? ACTIVE.has(r.category) : r.category === cat)) &&
+    (!st || (r.state_counts || {})[st] > 0) && (r.locs || 0) >= minloc &&
     (!q || [r.name, r.brand_guess, r.site_name, r.host, r.title, r.brand_site].join(" ").toLowerCase().includes(q)));
   rows.sort((a, b) => {
     if (sortKey === "category") { const d = a.rank - b.rank; return d * sortDir; }
@@ -91,21 +106,23 @@ function render() {
     return (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y))) * sortDir;
   });
   $("s-shown").textContent = rows.length.toLocaleString();
+  $("s-locs").textContent = rows.reduce((n, r) => n + (st ? (r.state_counts || {})[st] || 0 : r.locs || 0), 0).toLocaleString();
   $("rows").innerHTML = rows.slice(0, 2000).map(r => `<tr>
     <td><b>${esc(r.name)}</b></td>
+    <td class="num">${r.locs ? r.locs.toLocaleString() : '<span class="muted">—</span>'}</td>
+    <td title="${esc(r.states || "")}">${esc(r.topstates)}</td>
     <td><span class="pill ${PILL[r.category] ?? "no"}">${esc(r.category || "Unclear")}</span></td>
     <td><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.host)}</a></td>
-    <td>${r.brand_site ? `<a href="https://${esc(r.brand_site)}/" target="_blank" rel="noopener">${esc(r.brand_site)}</a>` : ""}</td>
-    <td>${esc(r.source)}</td></tr>`).join("");
+    <td>${r.brand_site ? `<a href="https://${esc(r.brand_site)}/" target="_blank" rel="noopener">${esc(r.brand_site)}</a>` : ""}</td></tr>`).join("");
   $("empty").hidden = data.length > 0;
 }
 
 document.querySelectorAll("th").forEach(th => th.onclick = () => {
   const k = th.dataset.k;
-  sortDir = sortKey === k ? -sortDir : 1;
+  sortDir = sortKey === k ? -sortDir : (k === "locs" ? -1 : 1);
   sortKey = k; render();
 });
-$("q").oninput = render; $("cat").onchange = render;
+$("q").oninput = render; $("cat").onchange = render; $("state").onchange = render; $("minloc").onchange = render;
 
 fetch("data.json", {cache: "no-store"}).then(r => r.ok ? r.json() : null).then(j => {
   if (!j) { $("updated").textContent = "No crawl has run yet."; render(); return; }
@@ -113,9 +130,15 @@ fetch("data.json", {cache: "no-store"}).then(r => r.ok ? r.json() : null).then(j
     olo_confirmed: r.olo_confirmed === true || r.olo_confirmed === "True",
     name: (r.site_name || (/^(nothing to see|just a moment|attention required)/i.test(r.title || "") ? "" : r.title) || r.brand_guess || "").trim(),
     category: r.category || "Unclear", brand_site: r.brand_site || "",
+    locs: Number(r.locations) || 0,
+    topstates: Object.entries(r.state_counts || {}).slice(0, 3).map(([k, v]) => `${k} ${v}`).join(", ") +
+      (Object.keys(r.state_counts || {}).length > 3 ? ` +${Object.keys(r.state_counts).length - 3} more` : ""),
     rank: (ORDER.indexOf(r.category) + 1 || 9) * 1e6}));
   data.sort((a, b) => a.rank - b.rank || a.host.localeCompare(b.host));
   data.forEach((r, i) => r.rank += i);
+  const allStates = {};
+  data.forEach(r => Object.entries(r.state_counts || {}).forEach(([k, v]) => { if (k !== "?") allStates[k] = (allStates[k] || 0) + 1; }));
+  Object.keys(allStates).sort().forEach(k => $("state").insertAdjacentHTML("beforeend", `<option value="${k}">${k} (${allStates[k]} brands)</option>`));
   $("updated").textContent = "Last updated " + new Date(j.generated_at).toLocaleString();
   $("s-total").textContent = j.total.toLocaleString();
   $("s-conf").textContent = data.filter(r => ACTIVE.has(r.category)).length.toLocaleString();

@@ -39,6 +39,7 @@ jobs:
             --out public/olo_restaurants.csv \
             --json public/data.json \
             --known known_hosts.txt \
+            --previous public/data.json \
             --workers 8 --delay 0.5
 
       - name: Save results

@@ -25,6 +25,8 @@ import json
 import re
 import sys
 import time
+import urllib.robotparser
+from datetime import date, datetime, timezone
 import html as html_lib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import urlparse
@@ -36,7 +38,8 @@ try:
 except ImportError:
     dns = None
 
-UA = "Mozilla/5.0 (compatible; OloFinder/1.0; research crawler)"
+BOT_NAME = "OloFinder"
+UA = f"Mozilla/5.0 (compatible; {BOT_NAME}/1.1; +https://github.com/kanhaolin-ux/olo-finder)"
 OLO_SUFFIXES = ["olo.com"]
 
 # Hostnames that belong to Olo itself rather than to a restaurant.
@@ -164,6 +167,7 @@ INTERNAL_LABEL_RE = re.compile(
     r"whitelabel|delivery|core|ops|conductor|shortlink|examples|rails|rms|print|fallback|"
     r"parked|legacy|pos|invoice|config|configapi|mcp|groove|ai|assist|voice|teamtest|"
     r"switchboard|kitchen|menuintegration|faxcallback|ivrcallback|smscallback|expo|olo|olopay|"
+    r"admin|dashboard|portal|internal|demo|"
     r"gomobo)(-|$)", re.I)
 SHORT_INTERNAL = {"m", "my", "sl", "new"}
 
@@ -194,11 +198,37 @@ def brand_from_host(host):
 
 
 # ---------------------------------------------------------------- verify
-def verify(host, delay):
+def robots_allows(host):
+    """True if the site's robots.txt lets this tool fetch its home page."""
+    rp = urllib.robotparser.RobotFileParser()
+    try:
+        r = session.get(f"https://{host}/robots.txt", timeout=15)
+        if r.status_code in (401, 403):
+            return False
+        if r.status_code >= 400:
+            return True          # no robots.txt means no restrictions
+        rp.parse(r.text.splitlines())
+        return rp.can_fetch(BOT_NAME, f"https://{host}/")
+    except Exception:
+        return False             # can't read the rules: stay away
+
+
+def verify(host, delay, cached=None):
     time.sleep(delay)
     row = {"host": host, "url": f"https://{host}/", "status": "", "final_url": "",
            "olo_confirmed": False, "evidence": "", "site_name": "", "title": "",
            "menu_locations": 0, "category": "Unreachable", "brand_site": ""}
+    if not robots_allows(host):
+        if cached:
+            keep = {k: v for k, v in cached.items() if k in row or k == "last_checked"}
+            keep["checked"] = "cached (robots.txt)"
+            if (urlparse(keep.get("final_url") or "").hostname or "") == "parked.olo.com":
+                keep["category"] = "Inactive (Olo placeholder)"
+            return {**row, **keep}
+        row.update(category="Not checked", checked="skipped (robots.txt)")
+        return row
+    row["checked"] = "live"
+    row["last_checked"] = date.today().isoformat()
     try:
         r = session.get(row["url"], timeout=20, allow_redirects=True)
         row["status"] = r.status_code
@@ -235,13 +265,95 @@ def classify(host, status, final_url, title, html, olo_hit):
         return "Active (blocks automated checks)"
     if status >= 400:
         return "Unreachable"
-    if PLACEHOLDER in t or PLACEHOLDER in html[:5000].lower():
+    if final_host == "parked.olo.com" or PLACEHOLDER in t or PLACEHOLDER in html[:5000].lower():
         return "Inactive (Olo placeholder)"
     if final_host and not final_host.endswith("olo.com") and final_host != host:
         return "Redirects to brand site"
     if host.endswith(".olo.com"):
         return "Active ordering site" if t else "Unclear"
     return "Active ordering site" if olo_hit else "Not Olo"
+
+
+# ------------------------------------------------------- location data
+US_STATES = set("AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV "
+                "NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY PR".split())
+norm = lambda x: re.sub(r"[^a-z0-9]", "", (x or "").lower())
+NAME_NOISE = re.compile(r"(?i)\b(catering|online ordering|ordering|order online|restaurants?|usa|us)\b|\(.*?\)")
+
+
+def _keys_for(row):
+    keys = set()
+    for raw in (row.get("brand_guess"), row.get("site_name")):
+        k = norm(NAME_NOISE.sub(" ", raw or ""))
+        k = re.sub(r"(catering\d*|cater|online|ordering|order|usa)$", "", k)
+        if len(k) >= 4:
+            keys.add(k)
+    return keys
+
+
+def add_locations(rows):
+    """Location counts and states from All The Places (open data, CC0)."""
+    try:
+        from remotezip import RemoteZip
+        info = session.get("https://data.alltheplaces.xyz/runs/latest.json", timeout=60).json()
+        rz = RemoteZip(info["output_url"], headers={"User-Agent": UA}, support_suffix_range=False)
+        files = [n for n in rz.namelist() if n.endswith(".geojson")]
+    except Exception as e:
+        print(f"[locations] All The Places unavailable: {e}", file=sys.stderr)
+        return None
+    spiders = {}
+    for n in files:
+        base = n.rsplit("/", 1)[-1][:-len(".geojson")]
+        key = base
+        while re.search(r"_[a-z]{2}$", key):
+            key = key[:-3]
+        spiders.setdefault(norm(key), []).append(n)
+    cache = {}
+
+    def read(fname):
+        if fname not in cache:
+            try:
+                cache[fname] = json.loads(rz.read(fname)).get("features", [])
+            except Exception as e:
+                print(f"  could not read {fname}: {e}", file=sys.stderr)
+                cache[fname] = []
+        return cache[fname]
+
+    matched = 0
+    for r in rows:
+        keys = _keys_for(r)
+        if any("canada" in k for k in keys):
+            continue  # Canadian brand sites: US counts would be wrong
+        hit = next((k for k in keys if k in spiders), None)
+        if not hit:  # prefix match, e.g. anotherbrokenegg ~ anotherbrokeneggcafe
+            hit = next((sk for k in keys if len(k) >= 6 for sk in spiders
+                        if len(sk) >= 6 and (sk.startswith(k) or k.startswith(sk))), None)
+        if not hit:
+            continue
+        states = {}
+        brand = ""
+        for fname in spiders[hit]:
+            for f in read(fname):
+                p = f.get("properties") or {}
+                st = (p.get("addr:state") or "").upper().strip()
+                country = (p.get("addr:country") or "").upper()
+                if country not in ("", "US") or (country == "" and st not in US_STATES):
+                    continue
+                if st not in US_STATES:
+                    st = "?"
+                states[st] = states.get(st, 0) + 1
+                brand = brand or p.get("brand") or ""
+        if not states:
+            continue
+        matched += 1
+        r["locations"] = sum(states.values())
+        r["state_counts"] = dict(sorted(states.items(), key=lambda kv: -kv[1]))
+        r["states"] = "; ".join(f"{k} {v}" for k, v in r["state_counts"].items())
+        r["location_brand"] = brand
+        r["location_source"] = f"All The Places ({hit})"
+    print(f"[locations] US location data for {matched} of {len(rows)} brands "
+          f"from All The Places run {info.get('run_id')}")
+    return info.get("run_id")
 
 
 # ------------------------------------------------------------------ main
@@ -257,6 +369,8 @@ def main():
     ap.add_argument("--max", type=int, default=0, help="cap hosts to verify (0 = all)")
     ap.add_argument("--json", help="also write results as JSON (for the web page)")
     ap.add_argument("--known", help="file of every hostname found so far; read and updated each run")
+    ap.add_argument("--previous", help="earlier JSON results, reused for sites whose robots.txt asks bots to stay out")
+    ap.add_argument("--no-locations", action="store_true", help="skip All The Places location data")
     args = ap.parse_args()
 
     found = {}  # host -> source
@@ -293,12 +407,24 @@ def main():
     if args.max:
         candidates = candidates[:args.max]
 
+    previous, prev_date = {}, ""
+    if args.previous:
+        try:
+            pj = json.load(open(args.previous))
+            prev_date = (pj.get("generated_at") or "")[:10]
+            for r in pj.get("rows", []):
+                r.setdefault("last_checked", r.get("last_checked") or prev_date)
+                previous[r["host"]] = r
+            print(f"[previous] {len(previous)} earlier results loaded")
+        except FileNotFoundError:
+            pass
+
     rows = []
     if args.no_verify:
         rows = [{"host": h, "url": f"https://{h}/"} for h in candidates]
     else:
         with ThreadPoolExecutor(max_workers=args.workers) as ex:
-            futs = {ex.submit(verify, h, args.delay): h for h in candidates}
+            futs = {ex.submit(verify, h, args.delay, previous.get(h)): h for h in candidates}
             for i, f in enumerate(as_completed(futs), 1):
                 rows.append(f.result())
                 if i % 50 == 0:
@@ -311,12 +437,19 @@ def main():
         r["cc_menu_locations"] = len(menu_slugs.get(h, ()))
         r["sample_location_slugs"] = ", ".join(sorted(menu_slugs.get(h, ()))[:5])
 
+    atp_run = None if args.no_locations else add_locations(rows)
+    checked = {}
+    for r in rows:
+        checked[r.get("checked", "")] = checked.get(r.get("checked", ""), 0) + 1
+    print(f"[checks] {checked}")
+
     order = ["Active ordering site", "Redirects to brand site", "Active (blocks automated checks)",
-             "Inactive (Olo placeholder)", "Unclear", "Unreachable", "Not Olo"]
+             "Not checked", "Inactive (Olo placeholder)", "Unclear", "Unreachable", "Not Olo"]
     rows = [r for r in rows if r.get("category") != "Not Olo"]
     rows.sort(key=lambda r: (order.index(r.get("category", "Unclear")) if r.get("category") in order else 9, r["host"]))
     fields = ["brand_guess", "site_name", "category", "host", "url", "brand_site", "final_url", "source", "status",
-              "olo_confirmed", "evidence", "title", "menu_locations",
+              "olo_confirmed", "evidence", "title", "locations", "states", "location_brand",
+              "location_source", "checked", "last_checked", "menu_locations",
               "cc_menu_locations", "sample_location_slugs"]
     with open(args.out, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
@@ -325,11 +458,12 @@ def main():
     ACTIVE = {"Active ordering site", "Redirects to brand site", "Active (blocks automated checks)"}
     confirmed = sum(1 for r in rows if r.get("category") in ACTIVE)
     if args.json:
-        from datetime import datetime, timezone
         with open(args.json, "w", encoding="utf-8") as f:
             json.dump({"generated_at": datetime.now(timezone.utc).isoformat(timespec="minutes"),
                        "total": len(rows), "confirmed": confirmed, "active": confirmed,
-                       "rows": [{k: r.get(k, "") for k in fields} for r in rows]}, f)
+                       "locations_run": atp_run,
+                       "rows": [{**{k: r.get(k, "") for k in fields},
+                                 "state_counts": r.get("state_counts", {})} for r in rows]}, f)
     print(f"\nWrote {len(rows)} rows to {args.out} ({confirmed} active Olo brands)")
 
 
