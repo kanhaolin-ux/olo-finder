@@ -24,6 +24,7 @@ import csv
 import json
 import re
 import sys
+import io
 import os
 import time
 import urllib.robotparser
@@ -349,6 +350,7 @@ def add_locations(rows):
         return cache[fname]
 
     matched = 0
+    groups = {}  # dataset name -> [[lat, lon, city, state, zip], ...]
     for r in rows:
         keys = _keys_for(r)
         if any("canada" in k for k in keys):
@@ -370,6 +372,7 @@ def add_locations(rows):
             break
         if not hit:
             continue
+        pts = []
         for fname in spiders[hit]:
             for f in read(fname):
                 p = f.get("properties") or {}
@@ -381,6 +384,14 @@ def add_locations(rows):
                     st = "?"
                 states[st] = states.get(st, 0) + 1
                 brand = brand or p.get("brand") or ""
+                lat = lon = None
+                g = f.get("geometry") or {}
+                if g.get("type") == "Point" and len(g.get("coordinates") or []) >= 2:
+                    lon, lat = g["coordinates"][:2]
+                    lat, lon = round(float(lat), 4), round(float(lon), 4)
+                city = re.sub(r"\s+", " ", (p.get("addr:city") or "").strip()).title()
+                zipc = re.sub(r"[^0-9]", "", p.get("addr:postcode") or "")[:5]
+                pts.append([lat, lon, city, st, zipc])
         if not states:
             continue
         matched += 1
@@ -389,9 +400,35 @@ def add_locations(rows):
         r["states"] = "; ".join(f"{k} {v}" for k, v in r["state_counts"].items())
         r["location_brand"] = brand
         r["location_source"] = f"All The Places ({hit})"
+        r["location_group"] = hit
+        groups[hit] = pts
     print(f"[locations] US location data for {matched} of {len(rows)} brands "
           f"from All The Places run {info.get('run_id')}")
-    return info.get("run_id")
+    return info.get("run_id"), groups
+
+
+def write_zip_centroids(path):
+    """US ZIP code centre points from the Census Bureau gazetteer (public domain)."""
+    if os.path.exists(path):
+        return
+    import zipfile
+    url = "https://www2.census.gov/geo/docs/maps-data/data/gazetteer/2020_Gazetteer/2020_Gaz_zcta_national.zip"
+    try:
+        r = session.get(url, timeout=300)
+        r.raise_for_status()
+        z = zipfile.ZipFile(io.BytesIO(r.content))
+        text = z.read(z.namelist()[0]).decode("utf-8", "replace").splitlines()
+        head = [h.strip() for h in text[0].split("\t")]
+        i_zip, i_lat, i_lon = head.index("GEOID"), head.index("INTPTLAT"), head.index("INTPTLONG")
+        out = {}
+        for line in text[1:]:
+            c = line.split("\t")
+            out[c[i_zip].strip()] = [round(float(c[i_lat]), 3), round(float(c[i_lon]), 3)]
+        with open(path, "w") as f:
+            json.dump(out, f, separators=(",", ":"))
+        print(f"[zips] {len(out)} ZIP centre points written")
+    except Exception as e:
+        print(f"[zips] could not build ZIP file: {e}", file=sys.stderr)
 
 
 # ------------------------------------------------------------------ main
@@ -409,6 +446,8 @@ def main():
     ap.add_argument("--known", help="file of every hostname found so far; read and updated each run")
     ap.add_argument("--previous", help="earlier JSON results, reused for sites whose robots.txt asks bots to stay out")
     ap.add_argument("--no-locations", action="store_true", help="skip All The Places location data")
+    ap.add_argument("--locations-json", help="write every location (city, state, ZIP, coordinates) here")
+    ap.add_argument("--zips-json", help="write US ZIP centre points here (once) for nearby search")
     args = ap.parse_args()
 
     found = {}  # host -> source
@@ -475,7 +514,21 @@ def main():
         r["cc_menu_locations"] = len(menu_slugs.get(h, ()))
         r["sample_location_slugs"] = ", ".join(sorted(menu_slugs.get(h, ()))[:5])
 
-    atp_run = None if args.no_locations else add_locations(rows)
+    atp_run, groups = (None, {}) if args.no_locations else (add_locations(rows) or (None, {}))
+    if not args.no_locations and atp_run is None and previous:
+        keep = ("locations", "states", "state_counts", "location_brand", "location_source", "location_group")
+        for r in rows:
+            old = previous.get(r["host"]) or {}
+            for k in keep:
+                if old.get(k) and not r.get(k):
+                    r[k] = old[k]
+        print("[locations] source unavailable; kept location data from the previous run")
+    if args.locations_json and groups:
+        with open(args.locations_json, "w", encoding="utf-8") as f:
+            json.dump({"run": atp_run, "groups": groups}, f, separators=(",", ":"))
+        print(f"[locations] {sum(len(v) for v in groups.values())} locations written to {args.locations_json}")
+    if args.zips_json:
+        write_zip_centroids(args.zips_json)
     checked = {}
     for r in rows:
         checked[r.get("checked", "")] = checked.get(r.get("checked", ""), 0) + 1
@@ -487,7 +540,7 @@ def main():
     rows.sort(key=lambda r: (order.index(r.get("category", "Unclear")) if r.get("category") in order else 9, r["host"]))
     fields = ["brand_guess", "site_name", "category", "host", "url", "brand_site", "final_url", "source", "status",
               "olo_confirmed", "evidence", "title", "locations", "states", "location_brand",
-              "location_source", "checked", "last_checked", "menu_locations",
+              "location_source", "location_group", "checked", "last_checked", "menu_locations",
               "cc_menu_locations", "sample_location_slugs"]
     with open(args.out, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
