@@ -4,71 +4,112 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Olo Restaurant Finder</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=TikTok+Sans:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
 <style>
-  :root { --bg:#fafaf9; --card:#fff; --ink:#1c1917; --muted:#78716c; --line:#e7e5e4; --accent:#0f766e; --accent-soft:#ccfbf1; --bar:#99d6cf; }
+  :root {
+    --bg:#000; --card:rgba(14,14,17,.78); --card2:rgba(22,22,26,.85); --ink:#fff; --muted:#a1a1aa; --line:#26262b;
+    --pink:#FE2C55; --pink-deep:#F1204A; --cyan:#25F4EE; --teal:#02C1C1;
+  }
   * { box-sizing:border-box; }
-  body { margin:0; font:14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--ink); }
-  header { padding:32px 24px 8px; max-width:1240px; margin:auto; }
-  h1 { margin:0 0 4px; font-size:24px; }
-  .sub { color:var(--muted); }
-  main { max-width:1240px; margin:auto; padding:0 24px 40px; }
-  .stats { display:flex; gap:12px; margin:16px 0 0; flex-wrap:wrap; }
-  .stat { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 16px; min-width:150px; }
-  .stat b { display:block; font-size:22px; font-variant-numeric:tabular-nums; }
-  .stat span { color:var(--muted); font-size:12px; }
-  .panel { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin:16px 0; }
-  .panel h2 { margin:0 0 10px; font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
+  html { background:var(--bg); }
+  body { margin:0; min-height:100vh; color:var(--ink); background:transparent;
+    font:15px/1.5 "TikTok Sans", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  /* the deck's corner glows: cyan bottom-left, pink-red bottom-right */
+  body::before { content:""; position:fixed; inset:0; z-index:-1; pointer-events:none;
+    background:
+      radial-gradient(60vw 45vh at -8% 108%, rgba(37,244,238,.45), transparent 62%),
+      radial-gradient(60vw 45vh at 108% 108%, rgba(254,44,85,.55), transparent 62%),
+      radial-gradient(40vw 30vh at 105% -10%, rgba(254,44,85,.12), transparent 60%); }
+  header { padding:40px 24px 4px; max-width:1240px; margin:auto; }
+  h1 { margin:0 0 6px; font-size:40px; font-weight:800; letter-spacing:-.01em; line-height:1.1; }
+  .hl { color:var(--pink); }
+  .sub { color:var(--muted); font-size:13px; }
+  main { max-width:1240px; margin:auto; padding:0 24px 48px; }
+  .stats { display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:14px; margin:22px 0 0; }
+  .stat { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:16px 18px; }
+  .stat b { display:block; font-size:44px; font-weight:800; line-height:1.05; font-variant-numeric:tabular-nums; letter-spacing:-.02em; }
+  .stat span { color:var(--muted); font-size:13px; font-weight:500; }
+  .stat.pink { border-color:var(--pink); box-shadow:0 0 0 1px rgba(254,44,85,.25), 0 0 28px rgba(254,44,85,.18); }
+  .stat.pink b { color:var(--pink); }
+  .stat.cyan { border-color:var(--cyan); box-shadow:0 0 0 1px rgba(37,244,238,.2), 0 0 28px rgba(37,244,238,.12); }
+  .stat.cyan b { color:var(--cyan); }
+  .stat, .panel, .wrap { backdrop-filter:blur(6px); }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:16px 18px; margin:16px 0; }
+  .panel.cyan { border-color:rgba(37,244,238,.55); }
+  .panel.pink { border-color:rgba(254,44,85,.6); }
+  .panel h2 { margin:0 0 12px; font-size:18px; font-weight:700; display:flex; align-items:center; gap:10px; text-transform:none; letter-spacing:0; color:var(--ink); }
+  .chip { display:inline-grid; place-items:center; min-width:30px; height:30px; padding:0 6px; border-radius:9px; font-size:13px; font-weight:800; }
+  .chip.c { background:var(--cyan); color:#000; } .chip.p { background:var(--pink); color:#fff; }
   .controls { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
-  .controls + .controls { margin-top:10px; }
-  .lbl { font-size:12px; color:var(--muted); font-weight:600; min-width:44px; }
-  select, input { padding:8px 10px; border:1px solid var(--line); border-radius:8px; font:inherit; background:#fff; color:var(--ink); }
+  .controls + .controls { margin-top:12px; }
+  .lbl { display:inline-flex; align-items:center; gap:8px; font-size:13px; font-weight:700; min-width:92px; }
+  select, input { padding:10px 12px; border:1px solid #33333a; border-radius:10px; font:inherit; font-size:14px;
+    background:var(--card2); color:var(--ink); outline:none; }
+  select:focus, input:focus { border-color:var(--cyan); box-shadow:0 0 0 3px rgba(37,244,238,.18); }
+  input::placeholder { color:#71717a; }
+  select option { background:#111; }
   #q { flex:1; min-width:220px; }
-  #city { width:220px; } #near { width:230px; }
-  .btn { padding:8px 14px; border-radius:8px; background:var(--accent); color:#fff; text-decoration:none; font-weight:600; border:0; cursor:pointer; font:inherit; font-weight:600; }
-  .btn.ghost { background:#fff; color:var(--ink); border:1px solid var(--line); font-weight:500; }
+  #city { width:230px; } #near { width:230px; }
+  .btn { padding:10px 18px; border-radius:999px; background:var(--pink); color:#fff; text-decoration:none; border:0; cursor:pointer;
+    font:inherit; font-size:14px; font-weight:700; }
+  .btn:hover { background:var(--pink-deep); }
+  .btn.ghost { background:transparent; color:var(--ink); border:1px solid #3f3f46; font-weight:600; }
+  .btn.ghost:hover { border-color:var(--cyan); color:var(--cyan); }
+  .btn.cyan { background:var(--cyan); color:#000; } .btn.cyan:hover { background:#7ff9f5; }
   .where-status { font-size:12px; color:var(--muted); }
-  .where-status.err { color:#b91c1c; }
-  .totals { display:grid; grid-template-columns:1fr 1fr; gap:24px; }
-  .bars { list-style:none; margin:0; padding:0; }
-  .bars li { display:grid; grid-template-columns:150px 1fr 56px; gap:8px; align-items:center; padding:3px 0; cursor:pointer; border-radius:6px; }
-  .bars li:hover .nm { color:var(--accent); text-decoration:underline; }
-  .bars .nm { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .bars .track { background:#f5f5f4; border-radius:4px; height:10px; }
-  .bars .fill { background:var(--bar); border-radius:4px; height:10px; }
-  .bars .n { text-align:right; font-variant-numeric:tabular-nums; color:var(--muted); }
-  .wrap { background:var(--card); border:1px solid var(--line); border-radius:10px; overflow:auto; }
+  .where-status.err { color:var(--pink); }
+  .totals { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  .tcard { background:var(--card2); border:1px solid var(--line); border-radius:14px; overflow:hidden; }
+  .tcard .tab { padding:8px 14px; font-size:13px; font-weight:700; }
+  .tcard.c .tab { background:var(--cyan); color:#000; } .tcard.p .tab { background:var(--pink); color:#fff; }
+  .tcard.c { border-color:rgba(37,244,238,.5); } .tcard.p { border-color:rgba(254,44,85,.55); }
+  .bars { list-style:none; margin:0; padding:10px 14px 12px; }
+  .bars li { display:grid; grid-template-columns:150px 1fr 60px; gap:10px; align-items:center; padding:4px 0; cursor:pointer; }
+  .bars li:hover .nm { color:var(--cyan); }
+  .bars .nm { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:500; }
+  .bars .track { background:#1f1f24; border-radius:99px; height:8px; }
+  .bars .fill { border-radius:99px; height:8px; }
+  .tcard.c .fill { background:linear-gradient(90deg, var(--teal), var(--cyan)); }
+  .tcard.p .fill { background:linear-gradient(90deg, #c0163a, var(--pink)); }
+  .bars .n { text-align:right; font-variant-numeric:tabular-nums; color:var(--muted); font-weight:600; }
+  .wrap { background:var(--card); border:1px solid var(--line); border-radius:16px; overflow:auto; }
   table { border-collapse:collapse; width:100%; }
-  th, td { text-align:left; padding:9px 12px; border-bottom:1px solid var(--line); white-space:nowrap; }
-  th { position:sticky; top:0; background:#f5f5f4; cursor:pointer; user-select:none; font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.03em; }
-  th:hover { color:var(--ink); }
+  th, td { text-align:left; padding:11px 14px; border-bottom:1px solid #1c1c21; white-space:nowrap; }
+  th { position:sticky; top:0; background:#121215; cursor:pointer; user-select:none; font-size:12px; font-weight:700; color:var(--muted);
+    text-transform:uppercase; letter-spacing:.05em; }
+  th:hover { color:var(--cyan); }
+  tbody tr:hover { background:#121216; }
   td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
-  a { color:var(--accent); }
-  .pill { font-size:12px; padding:2px 8px; border-radius:99px; background:var(--accent-soft); color:var(--accent); font-weight:600; }
-  .pill.no { background:#f5f5f4; color:var(--muted); }
-  .pill.redir { background:#e0e7ff; color:#3730a3; }
-  .pill.wall { background:#fef3c7; color:#92400e; }
-  .muted { color:var(--muted); }
-  .note { color:var(--muted); font-size:12px; margin:10px 2px 0; }
+  td.num { font-weight:700; }
+  a { color:var(--cyan); text-decoration:none; } a:hover { text-decoration:underline; }
+  .pill { font-size:12px; padding:3px 10px; border-radius:99px; font-weight:700; background:rgba(37,244,238,.14); color:var(--cyan); }
+  .pill.no { background:#1f1f24; color:var(--muted); }
+  .pill.redir { background:rgba(254,44,85,.16); color:#ff6b88; }
+  .pill.wall { background:rgba(255,196,0,.14); color:#ffc94d; }
+  .muted { color:var(--muted); font-weight:400; }
+  .note { color:var(--muted); font-size:12px; margin:12px 2px 0; }
   .empty { padding:40px; text-align:center; color:var(--muted); }
-  @media (max-width: 800px) { .totals { grid-template-columns:1fr; } .bars li { grid-template-columns:110px 1fr 48px; } }
+  @media (max-width: 900px) { .stats { grid-template-columns:1fr 1fr; } .totals { grid-template-columns:1fr; } .bars li { grid-template-columns:110px 1fr 52px; } h1 { font-size:30px; } }
 </style>
 </head>
 <body>
 <header>
-  <h1>Olo Restaurant Finder</h1>
+  <h1>Olo Restaurant <span class="hl">Finder</span></h1>
   <div class="sub" id="updated">Loading…</div>
 </header>
 <main>
   <div class="stats">
-    <div class="stat"><b id="s-brands">–</b><span>Brands shown</span></div>
-    <div class="stat"><b id="s-locs">–</b><span id="s-locs-lbl">Locations</span></div>
+    <div class="stat pink"><b id="s-brands">–</b><span>Brands shown</span></div>
+    <div class="stat cyan"><b id="s-locs">–</b><span id="s-locs-lbl">Locations</span></div>
     <div class="stat"><b id="s-states">–</b><span>States</span></div>
     <div class="stat"><b id="s-cities">–</b><span>Cities</span></div>
   </div>
 
-  <div class="panel">
+  <div class="panel cyan">
     <div class="controls">
-      <span class="lbl">Brands</span>
+      <span class="lbl"><span class="chip c">01</span>Brands</span>
       <input type="search" id="q" placeholder="Search brand, site name or address…">
       <select id="cat">
         <option value="active">Active brands only</option>
@@ -89,7 +130,7 @@
       </select>
     </div>
     <div class="controls">
-      <span class="lbl">Where</span>
+      <span class="lbl"><span class="chip p">02</span>Where</span>
       <select id="state"><option value="">All states</option></select>
       <input id="city" list="cities" placeholder="City, e.g. Los Angeles, CA">
       <datalist id="cities"></datalist>
@@ -108,17 +149,17 @@
   </div>
 
   <div class="panel">
-    <h2 id="totals-title">Totals</h2>
+    <h2><span class="chip c">03</span><span id="totals-title">Totals</span></h2>
     <div class="totals">
-      <div><div class="muted" style="font-size:12px;margin-bottom:4px">Top states — click to filter</div><ul class="bars" id="top-states"></ul></div>
-      <div><div class="muted" style="font-size:12px;margin-bottom:4px">Top cities — click to filter</div><ul class="bars" id="top-cities"></ul></div>
+      <div class="tcard c"><div class="tab">Top states · click to filter</div><ul class="bars" id="top-states"></ul></div>
+      <div class="tcard p"><div class="tab">Top cities · click to filter</div><ul class="bars" id="top-cities"></ul></div>
     </div>
   </div>
 
   <div class="controls" style="margin:0 0 10px">
     <span class="muted" id="hidden-note" style="font-size:12px"></span>
     <span style="flex:1"></span>
-    <button class="btn ghost" id="dl-locs">Download these locations</button>
+    <button class="btn cyan" id="dl-locs">Download these locations</button>
     <a class="btn ghost" href="olo_restaurants.csv" download>Download all brands</a>
   </div>
 
@@ -186,7 +227,7 @@ function render() {
     if (!W.active) { r.area = r.locs; r.here = null; }
     else if (haveLocs) { r.here = match[r.location_group] || []; r.area = r.here.length; }
     else { r.here = null; r.area = W.st ? (r.state_counts || {})[W.st] || 0 : 0; }  // locations file still loading
-    r.whereText = W.active && r.here ? topOf(r.here, l => `${l[2] || "?"}, ${l[3]}`, 3) : r.topstates;
+    r.whereText = W.active && r.here ? topOf(r.here, l => l[2] ? `${l[2]}, ${l[3]}` : `City not listed (${l[3]})`, 3) : r.topstates;
   });
   if (W.active) {
     hiddenNoData = rows.filter(r => !r.locs).length;
@@ -241,7 +282,7 @@ function bars(id, counts, n, onPick) {
   const ul = $(id);
   ul.innerHTML = e.length ? e.map(([k, v]) => `<li data-k="${esc(k)}"><span class="nm">${esc(k)}</span>
     <span class="track"><span class="fill" style="display:block;width:${Math.max(2, v / max * 100)}%"></span></span>
-    <span class="n">${fmt(v)}</span></li>`).join("") : '<li class="muted" style="cursor:default">No location data for this selection</li>';
+    <span class="n">${fmt(v)}</span></li>`).join("") : '<li class="muted" style="cursor:default;display:block">No location data for this selection</li>';
   ul.querySelectorAll("li[data-k]").forEach(li => li.onclick = () => onPick(li.dataset.k));
 }
 function describe(W) {
