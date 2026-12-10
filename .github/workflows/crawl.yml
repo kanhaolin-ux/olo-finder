@@ -42,13 +42,14 @@ jobs:
             --previous public/data.json \
             --locations-json public/locations.json \
             --zips-json public/zips.json \
+            --county-map zip_counties.json \
             --workers 8 --delay 0.5
 
       - name: Save results
         run: |
           git config user.name "olo-finder-bot"
           git config user.email "actions@users.noreply.github.com"
-          git add -A public known_hosts.txt
+          git add -A public known_hosts.txt $(ls zip_counties.json 2>/dev/null)
           git diff --cached --quiet && exit 0
           git commit -m "Update Olo restaurant list"
           git pull --rebase origin main

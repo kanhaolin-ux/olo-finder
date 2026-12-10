@@ -407,6 +407,67 @@ def add_locations(rows):
     return info.get("run_id"), groups
 
 
+def zip_county_map(path):
+    """ZIP -> county FIPS (the county holding most of the ZIP's land), from the Census Bureau's
+    2020 ZCTA-to-county relationship file (public domain). Cached in `path`."""
+    if os.path.exists(path):
+        return json.load(open(path))
+    url = "https://www2.census.gov/geo/docs/maps-data/data/rel2020/zcta520/tab20_zcta520_county20_natl.txt"
+    try:
+        r = session.get(url, timeout=300)
+        r.raise_for_status()
+        lines = r.text.splitlines()
+        head = [h.strip().upper() for h in lines[0].lstrip("\ufeff").split("|")]
+        i_zip = next(i for i, h in enumerate(head) if h.startswith("GEOID_ZCTA5"))
+        i_cty = next(i for i, h in enumerate(head) if h.startswith("GEOID_COUNTY"))
+        i_area = next(i for i, h in enumerate(head) if h.startswith("AREALAND_PART"))
+        best = {}
+        for line in lines[1:]:
+            c = line.split("|")
+            z, cty = c[i_zip].strip(), c[i_cty].strip()
+            if not z or not cty:
+                continue
+            area = float(c[i_area] or 0)
+            if z not in best or area > best[z][1]:
+                best[z] = (cty, area)
+        out = {z: v[0] for z, v in best.items()}
+        with open(path, "w") as f:
+            json.dump(out, f, separators=(",", ":"))
+        print(f"[counties] {len(out)} ZIPs mapped to counties")
+        return out
+    except Exception as e:
+        print(f"[counties] could not build ZIP-to-county map: {e}", file=sys.stderr)
+        return {}
+
+
+def tag_counties(groups, zip_county, zip_points):
+    """Add each location's county FIPS. Uses its ZIP, or the nearest ZIP centre when it has none."""
+    grid = {}
+    for z, (la, lo) in zip_points.items():
+        if z in zip_county:
+            grid.setdefault((int(la * 4), int(lo * 4)), []).append((la, lo, z))
+
+    def nearest_zip(la, lo):
+        gx, gy = int(la * 4), int(lo * 4)
+        cands = [p for dx in (-1, 0, 1) for dy in (-1, 0, 1) for p in grid.get((gx + dx, gy + dy), [])]
+        if not cands:
+            return None
+        return min(cands, key=lambda p: (p[0] - la) ** 2 + ((p[1] - lo) * 0.8) ** 2)[2]
+
+    tagged = total = 0
+    for pts in groups.values():
+        for pt in pts:
+            total += 1
+            z = pt[4] if len(pt) > 4 else ""
+            cty = zip_county.get(z, "")
+            if not cty and pt[0] is not None:
+                nz = nearest_zip(pt[0], pt[1])
+                cty = zip_county.get(nz, "") if nz else ""
+            pt[5:] = [cty]
+            tagged += bool(cty)
+    print(f"[counties] {tagged} of {total} locations tagged with a county")
+
+
 def write_zip_centroids(path):
     """US ZIP code centre points from the Census Bureau gazetteer (public domain)."""
     if os.path.exists(path):
@@ -448,6 +509,7 @@ def main():
     ap.add_argument("--no-locations", action="store_true", help="skip All The Places location data")
     ap.add_argument("--locations-json", help="write every location (city, state, ZIP, coordinates) here")
     ap.add_argument("--zips-json", help="write US ZIP centre points here (once) for nearby search")
+    ap.add_argument("--county-map", help="cache file for the Census ZIP-to-county map; tags locations with counties")
     args = ap.parse_args()
 
     found = {}  # host -> source
@@ -523,12 +585,17 @@ def main():
                 if old.get(k) and not r.get(k):
                     r[k] = old[k]
         print("[locations] source unavailable; kept location data from the previous run")
+    if args.zips_json:
+        write_zip_centroids(args.zips_json)
+    if groups and args.county_map:
+        zc = zip_county_map(args.county_map)
+        zp = json.load(open(args.zips_json)) if args.zips_json and os.path.exists(args.zips_json) else {}
+        if zc:
+            tag_counties(groups, zc, zp)
     if args.locations_json and groups:
         with open(args.locations_json, "w", encoding="utf-8") as f:
             json.dump({"run": atp_run, "groups": groups}, f, separators=(",", ":"))
         print(f"[locations] {sum(len(v) for v in groups.values())} locations written to {args.locations_json}")
-    if args.zips_json:
-        write_zip_centroids(args.zips_json)
     checked = {}
     for r in rows:
         checked[r.get("checked", "")] = checked.get(r.get("checked", ""), 0) + 1
